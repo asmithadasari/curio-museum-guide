@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Curio — Guide Preferences</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <a href="/home" class="wordmark">
+          <span class="wordmark-ornament" aria-hidden="true">✦</span>
+          <span>Curio</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="/home" class="nav-link">Home</a>
+          <button type="button" class="nav-link" data-logout>Sign out</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="card card-framed" aria-labelledby="prefs-heading">
+        <h1 id="prefs-heading">Tailor Your Guide</h1>
+        <p class="subtitle">Choose how Curio shapes each explanation. Facts always remain strictly true to the museum records.</p>
+
+        <div class="divider" aria-hidden="true"><span class="divider-glyph">✦</span></div>
+
+        <form id="prefs-form" method="POST" action="/api/preferences">
+          <fieldset class="pref-group">
+            <legend>Response Length</legend>
+            <div class="option-grid option-grid-3">
+              <label class="option-card">
+                <input type="radio" name="response_length" value="short">
+                <span class="option-face">
+                  <span class="option-title">Short</span>
+                  <span class="option-desc">2–3 concise sentences</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="response_length" value="medium" checked>
+                <span class="option-face">
+                  <span class="option-title">Medium</span>
+                  <span class="option-desc">One short paragraph</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="response_length" value="detailed">
+                <span class="option-face">
+                  <span class="option-title">Detailed</span>
+                  <span class="option-desc">Multi-paragraph overview</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="pref-group">
+            <legend>Narrative Style</legend>
+            <div class="option-grid option-grid-3">
+              <label class="option-card">
+                <input type="radio" name="style" value="simple" checked>
+                <span class="option-face">
+                  <span class="option-title">Simple and friendly</span>
+                  <span class="option-desc">Clear, warm, everyday language</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="style" value="storyteller">
+                <span class="option-face">
+                  <span class="option-title">Storyteller</span>
+                  <span class="option-desc">Vivid historical narrative</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="style" value="scholarly">
+                <span class="option-face">
+                  <span class="option-title">Scholarly</span>
+                  <span class="option-desc">Curatorial and precise</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="pref-group">
+            <legend>Language</legend>
+            <div class="option-grid option-grid-3">
+              <label class="option-card">
+                <input type="radio" name="language" value="English" checked>
+                <span class="option-face">
+                  <span class="option-title">English</span>
+                  <span class="option-desc">Default gallery edition</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="language" value="Hindi">
+                <span class="option-face">
+                  <span class="option-title">Hindi</span>
+                  <span class="option-desc">हिन्दी</span>
+                </span>
+              </label>
+              <label class="option-card">
+                <input type="radio" name="language" value="Telugu">
+                <span class="option-face">
+                  <span class="option-title">Telugu</span>
+                  <span class="option-desc">తెలుగు</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div id="prefs-message" class="form-message is-error" role="alert" aria-live="polite" hidden></div>
+
+          <button type="submit" id="save-prefs-btn" class="btn btn-primary">Save Preferences</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+  <script>
+    (async () => {
+      CurioApp.bindLogoutButtons();
+      const nextUrl = CurioApp.getSafeNextUrl();
+
+      let currentPrefs;
+      try {
+        currentPrefs = await CurioApp.requireAuth();
+      } catch {
+        return;
+      }
+
+      const form = document.getElementById("prefs-form");
+      const msgBox = document.getElementById("prefs-message");
+      const saveBtn = document.getElementById("save-prefs-btn");
+
+      function selectRadio(name, value) {
+        const input = form.querySelector(`input[name="${name}"][value="${CSS.escape(value)}"]`);
+        if (input) input.checked = true;
+      }
+
+      selectRadio("response_length", currentPrefs.response_length || "medium");
+      selectRadio("style", currentPrefs.style || "simple");
+      selectRadio("language", currentPrefs.language || "English");
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        msgBox.hidden = true;
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving…";
+
+        const formData = new FormData(form);
+        const payload = {
+          response_length: formData.get("response_length"),
+          style: formData.get("style"),
+          language: formData.get("language"),
+        };
+
+        try {
+          await CurioApp.apiFetch("/api/preferences", {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          window.location.assign(nextUrl || "/home");
+        } catch (err) {
+          msgBox.className = "form-message is-error";
+          msgBox.textContent = err.message || "Could not save preferences.";
+          msgBox.hidden = false;
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save Preferences";
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
+

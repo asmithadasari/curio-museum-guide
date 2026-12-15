@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Curio — Exhibit Guide</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <a href="/home" class="wordmark">
+          <span class="wordmark-ornament" aria-hidden="true">✦</span>
+          <span>Curio</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="/preferences" class="nav-link">Preferences</a>
+          <button type="button" class="nav-link" data-logout>Sign out</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container chat-container">
+      <section class="card exhibit-placard" aria-labelledby="exhibit-title">
+        <div class="exhibit-thumb-wrap">
+          <img id="exhibit-image" class="exhibit-thumb" src="" alt="" hidden>
+        </div>
+        <div>
+          <h1 id="exhibit-title" class="exhibit-meta-title">Loading exhibit…</h1>
+          <p id="exhibit-subtitle" class="exhibit-meta-sub"></p>
+        </div>
+        <div>
+          <a href="/home" class="btn btn-secondary btn-sm">Scan another artifact</a>
+        </div>
+      </section>
+
+      <section id="chat-stream" class="chat-stream" aria-label="Museum guide conversation" aria-live="polite"></section>
+
+      <div id="chat-error" class="form-message is-error" role="alert" aria-live="polite" hidden></div>
+
+      <form id="chat-form" class="chat-composer" method="POST" action="/api/chat">
+        <label for="chat-input" class="sr-only">Ask a question about this artifact</label>
+        <input
+          type="text"
+          id="chat-input"
+          name="message"
+          autocomplete="off"
+          required
+          placeholder="Ask about its history, material, or origin…"
+        >
+        <button type="submit" id="chat-send" class="btn btn-primary">Ask</button>
+      </form>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+  <script>
+    (async () => {
+      CurioApp.bindLogoutButtons();
+
+      const params = new URLSearchParams(window.location.search);
+      const exhibitId = params.get("exhibit_id");
+      if (!exhibitId) {
+        window.location.replace("/home");
+        return;
+      }
+
+      try {
+        await CurioApp.requireAuth();
+      } catch {
+        return;
+      }
+
+      const titleEl = document.getElementById("exhibit-title");
+      const subtitleEl = document.getElementById("exhibit-subtitle");
+      const imageEl = document.getElementById("exhibit-image");
+      const streamEl = document.getElementById("chat-stream");
+      const formEl = document.getElementById("chat-form");
+      const inputEl = document.getElementById("chat-input");
+      const sendBtn = document.getElementById("chat-send");
+      const errorBox = document.getElementById("chat-error");
+
+      const history = [];
+
+      function scrollToBottom() {
+        streamEl.scrollTop = streamEl.scrollHeight;
+      }
+
+      function appendMessage(role, text, source = null) {
+        const card = document.createElement("article");
+        card.className = `chat-card ${role === "user" ? "chat-card-user" : "chat-card-ai"}`;
+
+        const roleLabel = document.createElement("div");
+        roleLabel.className = "chat-role";
+        roleLabel.textContent = role === "user" ? "You" : "Curio";
+        card.appendChild(roleLabel);
+
+        const body = document.createElement("div");
+        body.className = "chat-body";
+        body.textContent = text;
+        card.appendChild(body);
+
+        if (role === "assistant" && source) {
+          const src = document.createElement("div");
+          src.className = "chat-source";
+          src.textContent = `Source: ${source}`;
+          card.appendChild(src);
+        }
+
+        streamEl.appendChild(card);
+        scrollToBottom();
+      }
+
+      function showTyping() {
+        const card = document.createElement("article");
+        card.className = "chat-card chat-card-ai";
+        card.id = "typing-indicator";
+
+        const roleLabel = document.createElement("div");
+        roleLabel.className = "chat-role";
+        roleLabel.textContent = "Curio";
+        card.appendChild(roleLabel);
+
+        const dots = document.createElement("div");
+        dots.className = "typing-dots";
+        dots.setAttribute("aria-label", "Curio is writing a response");
+        dots.innerHTML = "<span></span><span></span><span></span>";
+        card.appendChild(dots);
+
+        streamEl.appendChild(card);
+        scrollToBottom();
+      }
+
+      function hideTyping() {
+        const existing = document.getElementById("typing-indicator");
+        if (existing) existing.remove();
+      }
+
+      function setBusy(busy) {
+        inputEl.disabled = busy;
+        sendBtn.disabled = busy;
+      }
+
+      let exhibit;
+      try {
+        exhibit = await CurioApp.apiFetch(`/api/exhibits/${encodeURIComponent(exhibitId)}`);
+      } catch {
+        window.location.replace("/home?error=not_found");
+        return;
+      }
+
+      document.title = `Curio — ${exhibit.title}`;
+      titleEl.textContent = exhibit.title;
+      const details = [exhibit.date, exhibit.culture, exhibit.medium].filter(Boolean).join(" · ");
+      subtitleEl.textContent = details || exhibit.department || "";
+      if (exhibit.image_url) {
+        imageEl.src = exhibit.image_url;
+        imageEl.alt = exhibit.title;
+        imageEl.hidden = false;
+      }
+
+      async function requestGuideReply(message, isIntro = false) {
+        errorBox.hidden = true;
+        setBusy(true);
+        showTyping();
+
+        try {
+          const data = await CurioApp.apiFetch("/api/chat", {
+            method: "POST",
+            body: JSON.stringify({
+              exhibit_id: exhibitId,
+              message,
+              history: history.slice(-6),
+              is_intro: isIntro,
+            }),
+          });
+          hideTyping();
+          appendMessage("assistant", data.answer, data.source);
+          if (!isIntro) {
+            history.push({ role: "user", content: message });
+          }
+          history.push({ role: "assistant", content: data.answer });
+        } catch (err) {
+          hideTyping();
+          errorBox.textContent = err.message || "Unable to reach the museum guide.";
+          errorBox.hidden = false;
+        } finally {
+          setBusy(false);
+          inputEl.focus();
+        }
+      }
+
+      // Automatic intro shaped by visitor's preferences on arrival
+      await requestGuideReply("Please introduce this artifact.", true);
+
+      formEl.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const message = inputEl.value.trim();
+        if (!message) return;
+
+        inputEl.value = "";
+        appendMessage("user", message);
+        await requestGuideReply(message, false);
+      });
+    })();
+  </script>
+</body>
+</html>
+

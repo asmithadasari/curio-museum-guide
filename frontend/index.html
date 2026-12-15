@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Curio — Enter the Gallery</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <a href="/" class="wordmark">
+          <span class="wordmark-ornament" aria-hidden="true">✦</span>
+          <span>Curio</span>
+        </a>
+      </div>
+    </header>
+
+    <main class="container container-narrow">
+      <section class="card card-framed" aria-labelledby="auth-heading">
+        <h1 id="auth-heading">Welcome to Curio</h1>
+        <p class="subtitle">Tap an exhibit plaque to converse with the museum's records.</p>
+
+        <div class="divider" aria-hidden="true"><span class="divider-glyph">✦</span></div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button
+            type="button"
+            role="tab"
+            id="tab-login"
+            class="auth-tab is-active"
+            aria-selected="true"
+            data-mode="login"
+          >Log In</button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-signup"
+            class="auth-tab"
+            aria-selected="false"
+            data-mode="signup"
+          >Sign Up</button>
+        </div>
+
+        <form id="auth-form" class="form-stack" method="POST" action="/api/login" novalidate>
+          <div class="field" id="name-field" hidden>
+            <label for="name">Full Name</label>
+            <input
+              type="text"
+              id="name"
+              name="name"
+              autocomplete="name"
+              placeholder="e.g. Ananya Rao"
+            >
+          </div>
+
+          <div class="field">
+            <label for="email">Email Address</label>
+            <input
+              type="email"
+              id="email"
+              name="email"
+              autocomplete="email"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+              placeholder="visitor@example.com"
+            >
+          </div>
+
+          <div class="field">
+            <label for="password">Password</label>
+            <input
+              type="password"
+              id="password"
+              name="password"
+              autocomplete="current-password"
+              minlength="6"
+              required
+              placeholder="At least 6 characters"
+            >
+          </div>
+
+          <div id="auth-error" class="form-message is-error" role="alert" aria-live="polite" hidden></div>
+
+          <button type="submit" id="auth-submit" class="btn btn-primary">Log In</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+  <script>
+    (async () => {
+      const nextUrl = CurioApp.getSafeNextUrl();
+
+      // If visitor already has a valid session, forward them directly
+      try {
+        await CurioApp.apiFetch("/api/preferences");
+        window.location.replace(nextUrl || "/home");
+        return;
+      } catch {
+        // Not signed in yet; remain on auth page
+      }
+
+      let mode = "login";
+      const tabs = document.querySelectorAll(".auth-tab");
+      const nameField = document.getElementById("name-field");
+      const nameInput = document.getElementById("name");
+      const emailInput = document.getElementById("email");
+      const passwordInput = document.getElementById("password");
+      const submitBtn = document.getElementById("auth-submit");
+      const errorBox = document.getElementById("auth-error");
+      const form = document.getElementById("auth-form");
+
+      function setMode(newMode) {
+        mode = newMode;
+        const isSignup = mode === "signup";
+        tabs.forEach((t) => {
+          const active = t.dataset.mode === mode;
+          t.classList.toggle("is-active", active);
+          t.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        nameField.hidden = !isSignup;
+        nameInput.required = isSignup;
+        passwordInput.autocomplete = isSignup ? "new-password" : "current-password";
+        submitBtn.textContent = isSignup ? "Create Account" : "Log In";
+        form.action = isSignup ? "/api/signup" : "/api/login";
+        errorBox.hidden = true;
+        errorBox.textContent = "";
+      }
+
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => setMode(tab.dataset.mode));
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        errorBox.hidden = true;
+        errorBox.textContent = "";
+
+        const email = emailInput.value.trim();
+        const password = passwordInput.value;
+        const name = nameInput.value.trim();
+
+        if (mode === "signup" && !name) {
+          errorBox.textContent = "Please enter your name.";
+          errorBox.hidden = false;
+          nameInput.focus();
+          return;
+        }
+        if (!email || !password) {
+          errorBox.textContent = "Please enter your email and password.";
+          errorBox.hidden = false;
+          return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = mode === "signup" ? "Creating account…" : "Signing in…";
+
+        try {
+          const endpoint = mode === "signup" ? "/api/signup" : "/api/login";
+          const payload = mode === "signup" ? { name, email, password } : { email, password };
+          const data = await CurioApp.apiFetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          CurioApp.setToken(data.token);
+
+          if (mode === "signup") {
+            const target = nextUrl
+              ? `/preferences?next=${encodeURIComponent(nextUrl)}`
+              : "/preferences";
+            window.location.assign(target);
+          } else {
+            window.location.assign(nextUrl || "/home");
+          }
+        } catch (err) {
+          errorBox.textContent = err.message || "Authentication failed.";
+          errorBox.hidden = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = mode === "signup" ? "Create Account" : "Log In";
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
+

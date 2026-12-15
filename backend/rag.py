@@ -1,0 +1,355 @@
+import json
+import re
+from functools import lru_cache
+from typing import Any, Optional
+
+import chromadb
+from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+from google import genai
+from google.genai import types
+
+from backend.config import (
+    ARTIFACTS_PATH,
+    CHROMA_COLLECTION_NAME,
+    CHROMA_PATH,
+    EMBEDDING_MODEL_NAME,
+    FALLBACK_MESSAGE,
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
+    SIMILARITY_THRESHOLD,
+    TOP_K_CHUNKS,
+)
+
+LENGTH_GUIDES = {
+    "short": "Keep your response brief: strictly 2 to 3 concise sentences.",
+    "medium": "Write one cohesive, well-paced short paragraph (about 4 to 6 sentences).",
+    "detailed": "Write a detailed, multi-paragraph response (2 to 3 paragraphs) covering the relevant facts in the context.",
+}
+
+STYLE_GUIDES = {
+    "simple": "Adopt a simple, warm, and friendly tone welcoming to any museum visitor.",
+    "storyteller": "Adopt a vivid, engaging storyteller tone that brings the object's story to life using only the provided facts.",
+    "scholarly": "Adopt a scholarly, curatorial tone with precise art-historical language grounded strictly in the provided context.",
+}
+
+LANGUAGE_GUIDES = {
+    "English": "Respond in English.",
+    "Hindi": "Respond in Hindi (Devanagari script).",
+    "Telugu": "Respond in Telugu (Telugu script).",
+}
+
+_embedder: Optional[DefaultEmbeddingFunction] = None
+_chroma_client: Optional[chromadb.PersistentClient] = None
+_gemini_client: Optional[genai.Client] = None
+
+
+def get_embedder() -> DefaultEmbeddingFunction:
+    global _embedder
+    if _embedder is None:
+        _embedder = DefaultEmbeddingFunction()
+    return _embedder
+
+
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    model = get_embedder()
+    vectors = model(texts)
+    return [list(map(float, v)) for v in vectors]
+
+
+def get_chroma_collection():
+    global _chroma_client
+    if _chroma_client is None:
+        CHROMA_PATH.mkdir(parents=True, exist_ok=True)
+        _chroma_client = chromadb.PersistentClient(path=str(CHROMA_PATH))
+    return _chroma_client.get_or_create_collection(
+        name=CHROMA_COLLECTION_NAME,
+        metadata={"hnsw:space": "cosine"},
+    )
+
+
+def get_gemini_client() -> genai.Client:
+    global _gemini_client
+    if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. Please set it in your .env file."
+        )
+    if _gemini_client is None:
+        _gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+    return _gemini_client
+
+
+@lru_cache(maxsize=1)
+def load_artifacts() -> dict[str, dict[str, Any]]:
+    if not ARTIFACTS_PATH.exists():
+        return {}
+    with open(ARTIFACTS_PATH, "r", encoding="utf-8") as f:
+        items = json.load(f)
+    return {str(item["id"]): item for item in items}
+
+
+def reload_artifacts_cache() -> None:
+    load_artifacts.cache_clear()
+
+
+def list_exhibits() -> list[dict[str, Any]]:
+    artifacts = load_artifacts()
+    return [
+        {
+            "id": item["id"],
+            "title": item["title"],
+            "date": item.get("date", ""),
+            "culture": item.get("culture", ""),
+            "medium": item.get("medium", ""),
+            "department": item.get("department", ""),
+            "image_url": item.get("image_url", ""),
+            "source_url": item.get("source_url", ""),
+        }
+        for item in artifacts.values()
+    ]
+
+
+def get_exhibit(exhibit_id: str) -> Optional[dict[str, Any]]:
+    return load_artifacts().get(str(exhibit_id))
+
+
+def _query_collection(
+    query_embedding: list[float],
+    n_results: int = TOP_K_CHUNKS,
+    exhibit_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    collection = get_chroma_collection()
+    if collection.count() == 0:
+        return []
+
+    kwargs: dict[str, Any] = {
+        "query_embeddings": [query_embedding],
+        "n_results": min(n_results, collection.count()),
+        "include": ["documents", "metadatas", "distances"],
+    }
+    if exhibit_id is not None:
+        kwargs["where"] = {"exhibit_id": str(exhibit_id)}
+
+    results = collection.query(**kwargs)
+    docs = (results.get("documents") or [[]])[0]
+    metas = (results.get("metadatas") or [[]])[0]
+    dists = (results.get("distances") or [[]])[0]
+
+    hits = []
+    for doc, meta, dist in zip(docs, metas, dists):
+        similarity = 1.0 - float(dist)
+        hits.append(
+            {
+                "document": doc,
+                "metadata": meta or {},
+                "similarity": similarity,
+            }
+        )
+    hits.sort(key=lambda h: h["similarity"], reverse=True)
+    return hits
+
+
+def _is_deictic_followup(message: str) -> bool:
+    """Detect short follow-up questions referencing the current exhibit via pronouns."""
+    lower = message.lower().strip()
+    words = re.findall(r"[a-z']+", lower)
+    if len(words) > 12:
+        return False
+    pronouns = {
+        "it", "its", "this", "that", "they", "them", "their",
+        "artifact", "exhibit", "piece", "object",
+    }
+    museum_interrogatives = {
+        "when", "where", "who", "what", "why", "how", "made", "date", "dated",
+        "period", "dynasty", "culture", "material", "medium", "used", "found",
+        "excavated", "discovered", "created", "carved", "painted", "built",
+        "old", "age", "size", "tall", "dimensions", "weight", "gallery",
+        "meaning", "symbol", "purpose", "more", "explain", "describe", "history",
+        "located", "origin", "from", "represent", "depict", "depicts",
+    }
+    has_pronoun = any(w in pronouns for w in words)
+    has_museum_cue = any(w in museum_interrogatives for w in words)
+    return has_pronoun and has_museum_cue
+
+
+def _build_retrieval_query(message: str, exhibit: Optional[dict[str, Any]], is_intro: bool) -> str:
+    if is_intro and exhibit:
+        return f"{exhibit['title']} overview history culture medium date description"
+    return message.strip()
+
+
+def retrieve_relevant_chunks(
+    exhibit_id: str,
+    message: str,
+    history: list[dict[str, str]],
+    is_intro: bool = False,
+) -> tuple[list[dict[str, Any]], Optional[str]]:
+    """
+    Retrieve chunks filtered by current exhibit_id first.
+    Falls back to the whole collection if the visitor asks about another exhibit
+    or if no current-exhibit chunk passes threshold.
+    Returns (chunks, source_title). Empty chunks means out-of-scope -> fallback.
+    """
+    exhibit = get_exhibit(exhibit_id)
+    raw_query = _build_retrieval_query(message, exhibit, is_intro=is_intro)
+    raw_embedding = embed_texts([raw_query])[0]
+
+    scoped_hits = _query_collection(raw_embedding, n_results=TOP_K_CHUNKS, exhibit_id=str(exhibit_id))
+    best_scoped = scoped_hits[0]["similarity"] if scoped_hits else 0.0
+
+    # For initial intro, always return the current exhibit's chunks if present
+    if is_intro and scoped_hits:
+        title = scoped_hits[0]["metadata"].get("title") or (exhibit["title"] if exhibit else None)
+        return scoped_hits, title
+
+    # Handle pronoun-based follow-up questions about the current exhibit first
+    # (e.g., "When was it made?", "Where was it excavated?", "What is it made of?")
+    if exhibit and _is_deictic_followup(message):
+        contextual_query = f"{exhibit['title']} {message.strip()}"
+        contextual_embedding = embed_texts([contextual_query])[0]
+        contextual_hits = _query_collection(
+            contextual_embedding, n_results=TOP_K_CHUNKS, exhibit_id=str(exhibit_id)
+        )
+        if contextual_hits and contextual_hits[0]["similarity"] >= SIMILARITY_THRESHOLD:
+            title = contextual_hits[0]["metadata"].get("title") or exhibit["title"]
+            return contextual_hits, title
+
+    # Check if the visitor is asking about a DIFFERENT artifact in the collection
+    global_hits = _query_collection(raw_embedding, n_results=TOP_K_CHUNKS, exhibit_id=None)
+    best_global = global_hits[0]["similarity"] if global_hits else 0.0
+    best_global_id = (
+        str(global_hits[0]["metadata"].get("exhibit_id", ""))
+        if global_hits
+        else ""
+    )
+
+    if (
+        global_hits
+        and best_global >= SIMILARITY_THRESHOLD
+        and best_global_id != str(exhibit_id)
+        and best_global > best_scoped + 0.12
+    ):
+        target_hits = _query_collection(
+            raw_embedding, n_results=TOP_K_CHUNKS, exhibit_id=best_global_id
+        )
+        valid_target = [h for h in target_hits if h["similarity"] >= SIMILARITY_THRESHOLD * 0.8]
+        chosen = valid_target or [global_hits[0]]
+        title = chosen[0]["metadata"].get("title")
+        return chosen, title
+
+    if scoped_hits and best_scoped >= SIMILARITY_THRESHOLD:
+        relevant = [h for h in scoped_hits if h["similarity"] >= SIMILARITY_THRESHOLD * 0.75]
+        chosen = relevant or [scoped_hits[0]]
+        title = chosen[0]["metadata"].get("title") or (exhibit["title"] if exhibit else None)
+        return chosen, title
+
+    # Final fallback across the whole collection when current exhibit didn't match
+    if global_hits and best_global >= SIMILARITY_THRESHOLD:
+        relevant = [h for h in global_hits if h["similarity"] >= SIMILARITY_THRESHOLD]
+        title = relevant[0]["metadata"].get("title")
+        return relevant, title
+
+    return [], None
+
+
+def build_system_prompt(preferences: dict[str, str]) -> str:
+    length_key = preferences.get("response_length", "medium")
+    style_key = preferences.get("style", "simple")
+    language_key = preferences.get("language", "English")
+
+    length_instr = LENGTH_GUIDES.get(length_key, LENGTH_GUIDES["medium"])
+    style_instr = STYLE_GUIDES.get(style_key, STYLE_GUIDES["simple"])
+    language_instr = LANGUAGE_GUIDES.get(language_key, LANGUAGE_GUIDES["English"])
+
+    return (
+        "You are Curio, a knowledgeable museum guide AI.\n\n"
+        "Answer ONLY using the provided context. Never use outside knowledge or guess. "
+        f"If the answer is not in the context, reply exactly: '{FALLBACK_MESSAGE}' "
+        "Do not apologise at length or invent details.\n\n"
+        "Visitor Preferences (these change ONLY how your answer is worded, never what facts are used):\n"
+        f"- Length: {length_instr}\n"
+        f"- Style: {style_instr}\n"
+        f"- Language: {language_instr}\n"
+        "Note: If you must return the fallback sentence because the answer is not in the context, "
+        f"output that exact English sentence verbatim: {FALLBACK_MESSAGE}"
+    )
+
+
+def generate_chat_response(
+    exhibit_id: str,
+    message: str,
+    history: list[dict[str, str]],
+    preferences: dict[str, str],
+    is_intro: bool = False,
+) -> dict[str, Optional[str]]:
+    chunks, source_title = retrieve_relevant_chunks(
+        exhibit_id=exhibit_id,
+        message=message,
+        history=history,
+        is_intro=is_intro,
+    )
+
+    if not chunks:
+        return {
+            "answer": FALLBACK_MESSAGE,
+            "source": None,
+            "matched_exhibit_id": None,
+        }
+
+    context_blocks = []
+    for i, chunk in enumerate(chunks, start=1):
+        meta = chunk.get("metadata", {})
+        label = meta.get("title", "Museum Record")
+        context_blocks.append(f"[Excerpt {i} — {label}]\n{chunk['document']}")
+    context_text = "\n\n".join(context_blocks)
+
+    recent_history = history[-6:] if history else []
+    history_lines = []
+    for turn in recent_history:
+        role_label = "Visitor" if turn.get("role") == "user" else "Guide"
+        content = (turn.get("content") or "").strip()
+        if content:
+            history_lines.append(f"{role_label}: {content}")
+    history_block = "\n".join(history_lines)
+
+    if is_intro:
+        task_line = "Introduce this museum artifact to the visitor using only the context below."
+    else:
+        task_line = f"Visitor's question: {message.strip()}"
+
+    user_prompt_parts = [f"Museum Context:\n{context_text}"]
+    if history_block:
+        user_prompt_parts.append(f"Recent Conversation:\n{history_block}")
+    user_prompt_parts.append(task_line)
+    user_prompt = "\n\n".join(user_prompt_parts)
+
+    client = get_gemini_client()
+    system_prompt = build_system_prompt(preferences)
+
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.2,
+        ),
+    )
+
+    answer_text = (response.text or "").strip()
+    if not answer_text:
+        answer_text = FALLBACK_MESSAGE
+
+    if answer_text == FALLBACK_MESSAGE:
+        return {
+            "answer": FALLBACK_MESSAGE,
+            "source": None,
+            "matched_exhibit_id": None,
+        }
+
+    matched_id = str(chunks[0]["metadata"].get("exhibit_id", exhibit_id))
+    source_line = f"{source_title}, Met Open Access" if source_title else None
+
+    return {
+        "answer": answer_text,
+        "source": source_line,
+        "matched_exhibit_id": matched_id,
+    }

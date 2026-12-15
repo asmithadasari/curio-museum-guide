@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Curio — Gallery Ready</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <a href="/home" class="wordmark">
+          <span class="wordmark-ornament" aria-hidden="true">✦</span>
+          <span>Curio</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="/preferences" class="nav-link">Preferences</a>
+          <button type="button" class="nav-link" data-logout>Sign out</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container container-narrow">
+      <section class="card card-framed tap-hero" aria-labelledby="tap-heading">
+        <div class="nfc-emblem" aria-hidden="true">
+          <span class="nfc-ring"></span>
+          <span class="nfc-ring nfc-ring-2"></span>
+          <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="2" width="12" height="20" rx="2.5"></rect>
+            <path d="M10.5 9.5a3.5 3.5 0 0 1 0 5"></path>
+            <path d="M13 7.5a6.5 6.5 0 0 1 0 9"></path>
+            <circle cx="8.5" cy="12" r="0.75" fill="currentColor"></circle>
+          </svg>
+        </div>
+
+        <h1 id="tap-heading">Tap on the artifact to know more</h1>
+        <p class="subtitle">Hold your phone near any exhibit's NFC plaque to open a private conversation with its museum record.</p>
+
+        <div id="home-error" class="form-message is-error" role="alert" aria-live="polite" hidden style="margin-top: 1rem;"></div>
+
+        <div class="demo-box">
+          <label for="demo-exhibit-select" class="demo-label">Demo mode: simulate tap</label>
+          <select id="demo-exhibit-select" name="exhibit_id">
+            <option value="">Choose an artifact to simulate an NFC tap…</option>
+          </select>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+  <script>
+    (async () => {
+      CurioApp.bindLogoutButtons();
+
+      // If opened via an NFC URL query parameter, route directly to Chat
+      const params = new URLSearchParams(window.location.search);
+      const directId = params.get("exhibit_id") || params.get("tap");
+      if (directId) {
+        window.location.replace(`/chat?exhibit_id=${encodeURIComponent(directId)}`);
+        return;
+      }
+
+      try {
+        await CurioApp.requireAuth();
+      } catch {
+        return;
+      }
+
+      const errorBox = document.getElementById("home-error");
+      if (params.get("error") === "not_found") {
+        errorBox.textContent = "That exhibit tag could not be found in the museum catalog.";
+        errorBox.hidden = false;
+      }
+
+      const selectEl = document.getElementById("demo-exhibit-select");
+      try {
+        const data = await CurioApp.apiFetch("/api/exhibits");
+        const exhibits = data.exhibits || [];
+        exhibits.forEach((ex) => {
+          const opt = document.createElement("option");
+          opt.value = ex.id;
+          opt.textContent = ex.date ? `${ex.title} (${ex.date})` : ex.title;
+          selectEl.appendChild(opt);
+        });
+      } catch (err) {
+        errorBox.textContent = err.message || "Unable to load gallery exhibits.";
+        errorBox.hidden = false;
+      }
+
+      selectEl.addEventListener("change", () => {
+        const selectedId = selectEl.value;
+        if (selectedId) {
+          window.location.assign(`/tap/${encodeURIComponent(selectedId)}`);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
+
