@@ -13,7 +13,7 @@ def _resolve_path(env_key: str, default_rel: str) -> Path:
 
 
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 JWT_SECRET: str = os.getenv("JWT_SECRET", "curio-dev-secret-change-in-production").strip()
 JWT_ALGORITHM: str = "HS256"
 JWT_EXPIRY_HOURS: int = 24 * 7

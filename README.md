@@ -54,7 +54,7 @@ curio-museum-guide/
 
    ```ini
    GEMINI_API_KEY=your_actual_gemini_api_key
-   GEMINI_MODEL=gemini-2.5-flash
+   GEMINI_MODEL=gemini-3.5-flash-lite
    JWT_SECRET=replace_with_a_long_random_secret
    ```
 
