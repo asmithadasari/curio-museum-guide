@@ -148,27 +148,72 @@ def _query_collection(
     return hits
 
 
-def _is_deictic_followup(message: str) -> bool:
-    """Detect short follow-up questions referencing the current exhibit via pronouns."""
-    lower = message.lower().strip()
-    words = re.findall(r"[a-z']+", lower)
-    if len(words) > 12:
+SOCIAL_PHRASES = {
+    "hi", "hello", "hey", "hii", "good morning", "good afternoon", "good evening",
+    "thanks", "thank you", "thankyou", "thanks a lot", "ty",
+    "ok", "okay", "alright", "got it", "understood", "i see",
+    "cool", "nice", "great", "awesome", "interesting", "amazing", "wow", "lovely",
+    "bye", "goodbye", "see you",
+}
+
+CONVERSATIONAL_FOLLOWUP_PATTERNS = (
+    "come again", "say again", "say that again", "tell again", "tell me again",
+    "repeat", "pardon", "excuse me", "explain again", "rephrase", "clarify",
+    "dont understand", "don't understand", "did not understand", "didn't understand",
+    "not clear", "simpler", "simplify", "in simple", "shorter", "in short",
+    "in detail", "more detail", "more details", "elaborate", "tell me more",
+    "tell more", "know more", "go on", "continue", "anything else", "what else",
+    "something else", "fun fact", "interesting fact", "summarize", "summary",
+    "translate",
+)
+
+
+def _normalize_phrase(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9'\s]", " ", text.lower())
+    return " ".join(cleaned.split())
+
+
+def _is_social_utterance(message: str) -> bool:
+    norm = _normalize_phrase(message)
+    return norm in SOCIAL_PHRASES
+
+
+def _is_conversational_followup(message: str, history: list[dict[str, str]]) -> bool:
+    """Detect conversational repeat/clarify requests and deictic follow-ups."""
+    norm = _normalize_phrase(message)
+    if not norm:
         return False
-    pronouns = {
-        "it", "its", "this", "that", "they", "them", "their",
-        "artifact", "exhibit", "piece", "object",
-    }
-    museum_interrogatives = {
-        "when", "where", "who", "what", "why", "how", "made", "date", "dated",
-        "period", "dynasty", "culture", "material", "medium", "used", "found",
-        "excavated", "discovered", "created", "carved", "painted", "built",
-        "old", "age", "size", "tall", "dimensions", "weight", "gallery",
-        "meaning", "symbol", "purpose", "more", "explain", "describe", "history",
-        "located", "origin", "from", "represent", "depict", "depicts",
-    }
-    has_pronoun = any(w in pronouns for w in words)
-    has_museum_cue = any(w in museum_interrogatives for w in words)
-    return has_pronoun and has_museum_cue
+
+    if norm in {"sorry", "what", "huh", "more", "why", "how"} and history:
+        return True
+
+    if any(pat in norm for pat in CONVERSATIONAL_FOLLOWUP_PATTERNS):
+        return True
+
+    words = norm.split()
+    if len(words) <= 3 and history and words[0] in {"why", "how", "when", "where", "who", "really"}:
+        return True
+
+    if len(words) <= 14:
+        pronouns = {
+            "it", "its", "this", "that", "they", "them", "their",
+            "artifact", "exhibit", "piece", "object", "one", "here",
+        }
+        cues = {
+            "when", "where", "who", "what", "why", "how", "which",
+            "tell", "explain", "describe", "mean", "meaning",
+            "made", "make", "date", "dated", "period", "dynasty", "culture",
+            "material", "medium", "used", "found", "excavated", "discovered",
+            "created", "carved", "painted", "built", "old", "age", "size",
+            "tall", "dimensions", "weight", "gallery", "purpose", "more",
+            "history", "story", "located", "origin", "from", "represent",
+            "depict", "depicts", "special", "famous", "important", "happen",
+            "happened", "broken", "color", "called", "nicknamed", "name",
+        }
+        if any(w in pronouns for w in words) and any(w in cues for w in words):
+            return True
+
+    return False
 
 
 def _build_retrieval_query(message: str, exhibit: Optional[dict[str, Any]], is_intro: bool) -> str:
@@ -201,15 +246,17 @@ def retrieve_relevant_chunks(
         title = scoped_hits[0]["metadata"].get("title") or (exhibit["title"] if exhibit else None)
         return scoped_hits, title
 
-    # Handle pronoun-based follow-up questions about the current exhibit first
-    # (e.g., "When was it made?", "Where was it excavated?", "What is it made of?")
-    if exhibit and _is_deictic_followup(message):
-        contextual_query = f"{exhibit['title']} {message.strip()}"
+    # Handle conversational repeat/clarify or pronoun-based follow-ups on the current exhibit
+    if exhibit and _is_conversational_followup(message, history):
+        last_context = ""
+        if history:
+            last_context = (history[-1].get("content") or "")[:180]
+        contextual_query = f"{exhibit['title']} {last_context} {message.strip()}".strip()
         contextual_embedding = embed_texts([contextual_query])[0]
         contextual_hits = _query_collection(
             contextual_embedding, n_results=TOP_K_CHUNKS, exhibit_id=str(exhibit_id)
         )
-        if contextual_hits and contextual_hits[0]["similarity"] >= SIMILARITY_THRESHOLD:
+        if contextual_hits:
             title = contextual_hits[0]["metadata"].get("title") or exhibit["title"]
             return contextual_hits, title
 
@@ -266,16 +313,23 @@ def build_system_prompt(preferences: dict[str, str], is_intro: bool = False) -> 
     )
 
     return (
-        "You are Curio, a knowledgeable museum guide AI.\n\n"
+        "You are Curio, a knowledgeable, warm museum guide AI.\n\n"
         "Answer ONLY using the provided context. Never use outside knowledge or guess. "
-        f"If the answer is not in the context, reply exactly: '{FALLBACK_MESSAGE}' "
+        f"If a factual question is not answered in the context, reply exactly: '{FALLBACK_MESSAGE}' "
         "Do not apologise at length or invent details.\n\n"
+        "Conversational Handling:\n"
+        "- If the visitor uses everyday conversational requests to repeat, rephrase, simplify, shorten, "
+        "or elaborate (such as 'come again', 'tell again', 'repeat', 'tell me more', 'explain that'), "
+        "respond naturally using ONLY facts from the provided context and recent conversation—never "
+        "treat a request to repeat or clarify as missing information.\n"
+        "- If the visitor sends a brief greeting or acknowledgement (such as 'hi', 'thanks', 'okay'), "
+        "reply naturally and briefly as a museum guide without inventing any external facts.\n\n"
         "Visitor Preferences (these change ONLY how your answer is worded, never what facts are used):\n"
         f"- Length: {length_instr}\n"
         f"- Style: {style_instr}\n"
         f"- Language: {language_instr}\n"
         f"- Greeting: {greeting_instr}\n"
-        "Note: If you must return the fallback sentence because the answer is not in the context, "
+        "Note: If you must return the fallback sentence because a factual answer is not in the context, "
         f"output that exact English sentence verbatim: {FALLBACK_MESSAGE}"
     )
 
@@ -287,12 +341,29 @@ def generate_chat_response(
     preferences: dict[str, str],
     is_intro: bool = False,
 ) -> dict[str, Optional[str]]:
-    chunks, source_title = retrieve_relevant_chunks(
-        exhibit_id=exhibit_id,
-        message=message,
-        history=history,
-        is_intro=is_intro,
-    )
+    is_social = not is_intro and _is_social_utterance(message)
+    exhibit = get_exhibit(exhibit_id)
+
+    if is_social:
+        chunks = (
+            [
+                {
+                    "document": f"Artifact Title: {exhibit['title']}.",
+                    "metadata": {"exhibit_id": str(exhibit_id), "title": exhibit["title"]},
+                    "similarity": 1.0,
+                }
+            ]
+            if exhibit
+            else []
+        )
+        source_title = None
+    else:
+        chunks, source_title = retrieve_relevant_chunks(
+            exhibit_id=exhibit_id,
+            message=message,
+            history=history,
+            is_intro=is_intro,
+        )
 
     if not chunks:
         return {
