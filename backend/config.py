@@ -19,6 +19,7 @@ JWT_ALGORITHM: str = "HS256"
 JWT_EXPIRY_HOURS: int = 24 * 7
 
 DB_PATH: Path = _resolve_path("DB_PATH", "data/curio.db")
+DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
 CHROMA_PATH: Path = _resolve_path("CHROMA_PATH", "data/chroma_db")
 ARTIFACTS_PATH: Path = _resolve_path("ARTIFACTS_PATH", "data/artifacts.json")
 FRONTEND_DIR: Path = BASE_DIR / "frontend"
