@@ -251,7 +251,7 @@ def retrieve_relevant_chunks(
     return [], None
 
 
-def build_system_prompt(preferences: dict[str, str]) -> str:
+def build_system_prompt(preferences: dict[str, str], is_intro: bool = False) -> str:
     length_key = preferences.get("response_length", "medium")
     style_key = preferences.get("style", "simple")
     language_key = preferences.get("language", "English")
@@ -259,6 +259,11 @@ def build_system_prompt(preferences: dict[str, str]) -> str:
     length_instr = LENGTH_GUIDES.get(length_key, LENGTH_GUIDES["medium"])
     style_instr = STYLE_GUIDES.get(style_key, STYLE_GUIDES["simple"])
     language_instr = LANGUAGE_GUIDES.get(language_key, LANGUAGE_GUIDES["English"])
+    greeting_instr = (
+        "Start with one brief greeting (just a few words) before introducing the artifact."
+        if is_intro
+        else "Do NOT greet the visitor again (no 'Hello', 'Welcome', 'Hi', or similar openings); answer directly."
+    )
 
     return (
         "You are Curio, a knowledgeable museum guide AI.\n\n"
@@ -269,6 +274,7 @@ def build_system_prompt(preferences: dict[str, str]) -> str:
         f"- Length: {length_instr}\n"
         f"- Style: {style_instr}\n"
         f"- Language: {language_instr}\n"
+        f"- Greeting: {greeting_instr}\n"
         "Note: If you must return the fallback sentence because the answer is not in the context, "
         f"output that exact English sentence verbatim: {FALLBACK_MESSAGE}"
     )
@@ -312,9 +318,9 @@ def generate_chat_response(
     history_block = "\n".join(history_lines)
 
     if is_intro:
-        task_line = "Introduce this museum artifact to the visitor using only the context below."
+        task_line = "Give a brief greeting and introduce this museum artifact to the visitor using only the context above."
     else:
-        task_line = f"Visitor's question: {message.strip()}"
+        task_line = f"Visitor's question (answer directly without greeting): {message.strip()}"
 
     user_prompt_parts = [f"Museum Context:\n{context_text}"]
     if history_block:
@@ -323,7 +329,7 @@ def generate_chat_response(
     user_prompt = "\n\n".join(user_prompt_parts)
 
     client = get_gemini_client()
-    system_prompt = build_system_prompt(preferences)
+    system_prompt = build_system_prompt(preferences, is_intro=is_intro)
 
     response = client.models.generate_content(
         model=GEMINI_MODEL,

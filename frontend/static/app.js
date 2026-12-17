@@ -70,8 +70,17 @@ const CurioApp = (() => {
     }
   }
 
+  function clearChatSessions() {
+    Object.keys(sessionStorage).forEach((key) => {
+      if (key.startsWith("curio_chat_")) {
+        sessionStorage.removeItem(key);
+      }
+    });
+  }
+
   async function logout() {
     clearToken();
+    clearChatSessions();
     try {
       await fetch("/api/logout", { method: "POST", credentials: "same-origin" });
     } catch {
@@ -90,6 +99,7 @@ const CurioApp = (() => {
     getToken,
     setToken,
     clearToken,
+    clearChatSessions,
     getSafeNextUrl,
     apiFetch,
     requireAuth,

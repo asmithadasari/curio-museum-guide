@@ -18,7 +18,7 @@
           <span>Curio</span>
         </a>
         <nav class="nav-links" aria-label="Primary navigation">
-          <a href="/home" class="nav-link">Home</a>
+          <a href="/home" id="prefs-back-link" class="nav-link">Home</a>
           <button type="button" class="nav-link" data-logout>Sign out</button>
         </nav>
       </div>
@@ -126,6 +126,11 @@
     (async () => {
       CurioApp.bindLogoutButtons();
       const nextUrl = CurioApp.getSafeNextUrl();
+      const backLink = document.getElementById("prefs-back-link");
+      if (backLink && nextUrl.startsWith("/chat")) {
+        backLink.href = nextUrl;
+        backLink.textContent = "Back to chat";
+      }
 
       let currentPrefs;
       try {
