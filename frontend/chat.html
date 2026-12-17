@@ -49,6 +49,7 @@
           id="chat-input"
           name="message"
           autocomplete="off"
+          maxlength="1500"
           required
           placeholder="Ask about its history, material, or origin…"
         >
@@ -140,6 +141,7 @@
           transcript.push({ role, content: text, source });
           saveTranscript();
         }
+        return card;
       }
 
       function showTyping() {
@@ -211,10 +213,12 @@
             history.push({ role: "user", content: message });
           }
           history.push({ role: "assistant", content: data.answer });
+          return true;
         } catch (err) {
           hideTyping();
           errorBox.textContent = err.message || "Unable to reach the museum guide.";
           errorBox.hidden = false;
+          return false;
         } finally {
           setBusy(false);
           inputEl.focus();
@@ -252,8 +256,15 @@
         if (!message) return;
 
         inputEl.value = "";
-        appendMessage("user", message);
-        await requestGuideReply(message, false);
+        const userCard = appendMessage("user", message);
+        const ok = await requestGuideReply(message, false);
+        if (!ok) {
+          userCard.remove();
+          transcript.pop();
+          saveTranscript();
+          inputEl.value = message;
+          inputEl.focus();
+        }
       });
     })();
   </script>

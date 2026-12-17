@@ -144,8 +144,13 @@
       const saveBtn = document.getElementById("save-prefs-btn");
 
       function selectRadio(name, value) {
-        const input = form.querySelector(`input[name="${name}"][value="${CSS.escape(value)}"]`);
-        if (input) input.checked = true;
+        const inputs = form.querySelectorAll('input[type="radio"]');
+        for (let i = 0; i < inputs.length; i += 1) {
+          if (inputs[i].name === name && inputs[i].value === value) {
+            inputs[i].checked = true;
+            break;
+          }
+        }
       }
 
       selectRadio("response_length", currentPrefs.response_length || "medium");

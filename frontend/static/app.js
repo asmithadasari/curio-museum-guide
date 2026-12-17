@@ -18,10 +18,18 @@ const CurioApp = (() => {
   function getSafeNextUrl() {
     const params = new URLSearchParams(window.location.search);
     const next = params.get("next");
-    if (next && next.startsWith("/") && !next.startsWith("//")) {
-      return next;
+    if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\")) {
+      return "";
     }
-    return "";
+    try {
+      const parsed = new URL(next, window.location.origin);
+      if (parsed.origin !== window.location.origin || !parsed.pathname.startsWith("/") || parsed.pathname.startsWith("//")) {
+        return "";
+      }
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+      return "";
+    }
   }
 
   async function apiFetch(url, options = {}) {
