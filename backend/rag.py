@@ -148,23 +148,26 @@ def _query_collection(
     return hits
 
 
-SOCIAL_PHRASES = {
-    "hi", "hello", "hey", "hii", "good morning", "good afternoon", "good evening",
-    "thanks", "thank you", "thankyou", "thanks a lot", "ty",
-    "ok", "okay", "alright", "got it", "understood", "i see",
+SOCIAL_WORDS = {
+    "hi", "hello", "hey", "hii", "there",
+    "good", "morning", "afternoon", "evening", "night",
+    "thanks", "thank", "you", "thankyou", "ty", "much", "lot", "a", "so", "very",
+    "ok", "okay", "alright", "sure", "yes", "yeah", "yep", "no", "nope",
+    "got", "it", "understood", "i", "see", "oh", "ah", "well",
     "cool", "nice", "great", "awesome", "interesting", "amazing", "wow", "lovely",
-    "bye", "goodbye", "see you",
+    "bye", "goodbye", "ya",
 }
 
 CONVERSATIONAL_FOLLOWUP_PATTERNS = (
     "come again", "say again", "say that again", "tell again", "tell me again",
-    "repeat", "pardon", "excuse me", "explain again", "rephrase", "clarify",
+    "repeat", "pardon", "excuse me", "explain again", "explain more", "rephrase", "clarify",
     "dont understand", "don't understand", "did not understand", "didn't understand",
+    "dont get", "don't get", "didnt get", "didn't get",
     "not clear", "simpler", "simplify", "in simple", "shorter", "in short",
     "in detail", "more detail", "more details", "elaborate", "tell me more",
-    "tell more", "know more", "go on", "continue", "anything else", "what else",
-    "something else", "fun fact", "interesting fact", "summarize", "summary",
-    "translate",
+    "tell more", "know more", "say more", "go on", "continue", "anything else",
+    "anything more", "what else", "something else", "fun fact", "interesting fact",
+    "summarize", "summary", "translate", "tell me about",
 )
 
 
@@ -175,7 +178,17 @@ def _normalize_phrase(text: str) -> str:
 
 def _is_social_utterance(message: str) -> bool:
     norm = _normalize_phrase(message)
-    return norm in SOCIAL_PHRASES
+    if not norm:
+        return False
+    words = norm.split()
+    if len(words) > 6:
+        return False
+    if "?" in message and not any(w in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank"} for w in words):
+        return False
+    # Reject bare "it", "no", "a", "i", "you" alone unless paired with another social cue
+    if len(words) == 1 and words[0] in {"it", "a", "i", "you", "there", "so", "very", "lot", "much", "good", "well"}:
+        return False
+    return all(w in SOCIAL_WORDS for w in words)
 
 
 def _is_conversational_followup(message: str, history: list[dict[str, str]]) -> bool:
